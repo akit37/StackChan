@@ -255,6 +255,8 @@ public:
 
     /* ----------------------------------- IMU ---------------------------------- */
     uitk::Signal<ImuMotionEvent> onImuMotionEvent;
+    // Latest BMI270 gyro sample in degrees per second. False when the sensor is unavailable.
+    bool readGyroDps(float& x, float& y, float& z);
 
     /* ---------------------------------- Time ---------------------------------- */
     void syncRtcTimeToSystem();

@@ -64,6 +64,30 @@ public:
     }
 
     /**
+     * @brief Read the raw position register. Returns -1 when the read fails.
+     * Call this from the same task that calls rotate().
+     */
+    virtual int readRawPosition()
+    {
+        return -1;
+    }
+
+    /**
+     * @brief Stop continuous rotation and hold a raw register position.
+     * A negative hold leaves the servo in position mode without a new goal.
+     * Call this from the same task that calls rotate().
+     */
+    virtual void endContinuousRotation(int holdRawPosition = -1)
+    {
+        (void)holdRawPosition;
+    }
+
+    /**
+     * @brief Drop any pending angle animation without sending a new goal.
+     */
+    void settleAnimation();
+
+    /**
      * @brief Get servo current angle
      *
      * @return int

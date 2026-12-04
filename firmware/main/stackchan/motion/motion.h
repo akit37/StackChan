@@ -156,13 +156,22 @@ public:
     void setAutoTorqueReleaseEnabled(bool enabled);
     void setAutoAngleSyncEnabled(bool enabled);
 
+    /**
+     * @brief When false, update() does not talk to the servos.
+     * Continuous-rotation owners use this so the animation loop cannot
+     * switch the yaw servo back to an angle goal.
+     */
+    void setActuationEnabled(bool enabled);
+    bool isActuationEnabled() const;
+
     void setModifyLock(bool locked);
     bool isModifyLocked();
 
 private:
     std::unique_ptr<Servo> _yaw_servo;
     std::unique_ptr<Servo> _pitch_servo;
-    bool _is_modify_locked = false;
+    bool _is_modify_locked   = false;
+    bool _actuation_enabled  = true;
 };
 
 }  // namespace stackchan::motion

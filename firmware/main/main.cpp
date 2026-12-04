@@ -36,6 +36,7 @@ extern "C" void app_main(void)
                                      GetMooncake().installApp(std::make_unique<AppAiAgent>()));
         hal_toggles::register_app_id(hal_toggles::App::Avatar, GetMooncake().installApp(std::make_unique<AppAvatar>()));
         GetMooncake().installApp(std::make_unique<AppTimer>());
+        GetMooncake().installApp(std::make_unique<AppStrider>());
         hal_toggles::register_app_id(hal_toggles::App::EspnowRemote,
                                      GetMooncake().installApp(std::make_unique<AppEspnowControl>()));
         hal_toggles::register_app_id(hal_toggles::App::AppCenter,

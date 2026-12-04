@@ -8,6 +8,7 @@
 #include <string_view>
 
 LV_FONT_DECLARE(MontserratSemiBold26);
+LV_FONT_DECLARE(StriderJp20);
 
 extern const char ogg_camera_shutter_start[] asm("_binary_camera_shutter_ogg_start");
 extern const char ogg_camera_shutter_end[] asm("_binary_camera_shutter_ogg_end");

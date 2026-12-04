@@ -106,6 +106,7 @@ private:
     uint32_t _last_tick = 0;
     bool _is_first_in   = false;
     bool _sta_connected = false;
+    void* _ap_sta_handler = nullptr;
 
     struct StateConfigApData {
         std::unique_ptr<uitk::lvgl_cpp::Container> panel;

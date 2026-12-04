@@ -17,6 +17,9 @@ void Motion::init()
 
 void Motion::update()
 {
+    if (!_actuation_enabled) {
+        return;
+    }
     _yaw_servo->update();
     _pitch_servo->update();
 }
@@ -124,6 +127,16 @@ void Motion::setAutoAngleSyncEnabled(bool enabled)
 {
     _yaw_servo->setAutoAngleSyncEnabled(enabled);
     _pitch_servo->setAutoAngleSyncEnabled(enabled);
+}
+
+void Motion::setActuationEnabled(bool enabled)
+{
+    _actuation_enabled = enabled;
+}
+
+bool Motion::isActuationEnabled() const
+{
+    return _actuation_enabled;
 }
 
 void Motion::setModifyLock(bool locked)

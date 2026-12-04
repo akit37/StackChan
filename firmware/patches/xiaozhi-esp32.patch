@@ -1,5 +1,5 @@
 diff --git a/main/application.cc b/main/application.cc
-index 31de205..50096d8 100644
+index 31de205..664203b 100644
 --- a/main/application.cc
 +++ b/main/application.cc
 @@ -1,4 +1,5 @@
@@ -8,6 +8,104 @@ index 31de205..50096d8 100644
  #include "assets.h"
  #include "assets/lang_config.h"
  #include "audio_codec.h"
+@@ -68,45 +69,9 @@ void Application::Initialize() {
+     // Print board name/version info
+     display->SetChatMessage("system", SystemInfo::GetUserAgent().c_str());
+ 
+-    // Setup the audio service
+-    auto codec = board.GetAudioCodec();
+-    audio_service_.Initialize(codec);
+-    audio_service_.Start();
+-    ESP_LOGI(TAG, "After board/audio init");
+-    SystemInfo::PrintHeapStats();
+-
+-    AudioServiceCallbacks callbacks;
+-    callbacks.on_send_queue_available = [this]() {
+-        xEventGroupSetBits(event_group_, MAIN_EVENT_SEND_AUDIO);
+-    };
+-    callbacks.on_wake_word_detected = [this](const std::string& wake_word) {
+-        xEventGroupSetBits(event_group_, MAIN_EVENT_WAKE_WORD_DETECTED);
+-    };
+-    callbacks.on_vad_change = [this](bool speaking) {
+-        xEventGroupSetBits(event_group_, MAIN_EVENT_VAD_CHANGE);
+-    };
+-    callbacks.on_playback_drained = [this]() {
+-        xEventGroupSetBits(event_group_, MAIN_EVENT_PLAYBACK_DRAINED);
+-    };
+-    callbacks.on_playback_progress = [this](uint32_t playback_id, uint32_t media_position_ms) {
+-        notify_player_.OnPlaybackProgress(playback_id, media_position_ms);
+-    };
+-    audio_service_.SetCallbacks(callbacks);
+-
+-    // Add state change listeners
+-    state_machine_.AddStateChangeListener([this](DeviceState old_state, DeviceState new_state) {
+-        xEventGroupSetBits(event_group_, MAIN_EVENT_STATE_CHANGED);
+-    });
+-
+-    // Start the clock timer to update the status bar
+-    esp_timer_start_periodic(clock_timer_handle_, 1000000);
+-
+-    // Add MCP common tools (only once during initialization)
+-    auto& mcp_server = McpServer::GetInstance();
+-    mcp_server.AddCommonTools();
+-    mcp_server.AddUserOnlyTools();
+-
+-    // Set network event callback for UI updates and network state handling
++    // Wi-Fi static RX needs a contiguous internal DMA block (~1604 bytes).
++    // The audio codec's I2S buffers fragment that heap, so start the network
++    // first. esp_wifi_init inside StartNetwork returns before the connect attempt.
+     board.SetNetworkEventCallback([this](NetworkEvent event, const std::string& data) {
+         auto display = Board::GetInstance().GetDisplay();
+ 
+@@ -165,10 +130,46 @@ void Application::Initialize() {
+                 break;
+         }
+     });
+-
+-    // Start network asynchronously
+     board.StartNetwork();
+ 
++    // Setup the audio service
++    auto codec = board.GetAudioCodec();
++    audio_service_.Initialize(codec);
++    audio_service_.Start();
++    ESP_LOGI(TAG, "After board/audio init");
++    SystemInfo::PrintHeapStats();
++
++    AudioServiceCallbacks callbacks;
++    callbacks.on_send_queue_available = [this]() {
++        xEventGroupSetBits(event_group_, MAIN_EVENT_SEND_AUDIO);
++    };
++    callbacks.on_wake_word_detected = [this](const std::string& wake_word) {
++        xEventGroupSetBits(event_group_, MAIN_EVENT_WAKE_WORD_DETECTED);
++    };
++    callbacks.on_vad_change = [this](bool speaking) {
++        xEventGroupSetBits(event_group_, MAIN_EVENT_VAD_CHANGE);
++    };
++    callbacks.on_playback_drained = [this]() {
++        xEventGroupSetBits(event_group_, MAIN_EVENT_PLAYBACK_DRAINED);
++    };
++    callbacks.on_playback_progress = [this](uint32_t playback_id, uint32_t media_position_ms) {
++        notify_player_.OnPlaybackProgress(playback_id, media_position_ms);
++    };
++    audio_service_.SetCallbacks(callbacks);
++
++    // Add state change listeners
++    state_machine_.AddStateChangeListener([this](DeviceState old_state, DeviceState new_state) {
++        xEventGroupSetBits(event_group_, MAIN_EVENT_STATE_CHANGED);
++    });
++
++    // Start the clock timer to update the status bar
++    esp_timer_start_periodic(clock_timer_handle_, 1000000);
++
++    // Add MCP common tools (only once during initialization)
++    auto& mcp_server = McpServer::GetInstance();
++    mcp_server.AddCommonTools();
++    mcp_server.AddUserOnlyTools();
++
+     // Update the status bar immediately to show the network state
+     display->UpdateStatusBar(true);
+ }
 @@ -442,6 +443,7 @@ void Application::CheckAssetsVersion() {
  void Application::CheckNewVersion() {
      const int MAX_RETRY = 10;

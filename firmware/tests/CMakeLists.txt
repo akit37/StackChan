@@ -16,3 +16,15 @@ target_include_directories(motion_math_test PRIVATE
 target_compile_features(motion_math_test PRIVATE cxx_std_17)
 
 add_test(NAME motion_math_test COMMAND $<TARGET_FILE:motion_math_test>)
+
+add_executable(strider_math_test
+    strider_math_test.cpp
+)
+
+target_include_directories(strider_math_test PRIVATE
+    ../main/apps/app_strider
+)
+
+target_compile_features(strider_math_test PRIVATE cxx_std_17)
+
+add_test(NAME strider_math_test COMMAND $<TARGET_FILE:strider_math_test>)

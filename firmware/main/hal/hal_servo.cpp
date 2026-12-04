@@ -166,6 +166,29 @@ public:
         _scs_bus.WritePWM(_config.id, mapped_velocity);
     }
 
+    int readRawPosition() override
+    {
+        if (_scs_bus.FeedBack(_config.id) < 0) {
+            return -1;
+        }
+        return _scs_bus.ReadPos(-1);
+    }
+
+    void endContinuousRotation(int holdRawPosition) override
+    {
+        if (_current_mode == Mode::PWM) {
+            _scs_bus.WritePWM(_config.id, 0);
+            if (holdRawPosition >= 0 && holdRawPosition <= 1151) {
+                check_mode(Mode::Position);
+                _scs_bus.WritePos(_config.id, static_cast<uint16_t>(holdRawPosition), 20, 0);
+                stop_motion_at_angle(raw_pos_to_angle(holdRawPosition));
+                return;
+            }
+            check_mode(Mode::Position);
+        }
+        settleAnimation();
+    }
+
 private:
     enum class Mode { Position = 0, PWM = 1 };
 

@@ -123,6 +123,11 @@ void Servo::stop_motion_at_angle(int angle)
     _snap_to_target_on_rest = false;
 }
 
+void Servo::settleAnimation()
+{
+    stop_motion_at_angle(static_cast<int>(_angle_anim.directValue()));
+}
+
 uitk::SpringOptions_t Servo::map_speed_to_spring_options(int speed)
 {
     speed = uitk::clamp(speed, 0, 1000);
