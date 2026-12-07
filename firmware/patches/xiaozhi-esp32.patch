@@ -1,5 +1,5 @@
 diff --git a/main/application.cc b/main/application.cc
-index 31de205..50096d8 100644
+index 31de205..dedbc53 100644
 --- a/main/application.cc
 +++ b/main/application.cc
 @@ -1,4 +1,5 @@
@@ -8,7 +8,161 @@ index 31de205..50096d8 100644
  #include "assets.h"
  #include "assets/lang_config.h"
  #include "audio_codec.h"
-@@ -442,6 +443,7 @@ void Application::CheckAssetsVersion() {
+@@ -45,6 +46,18 @@ Application::Application() : notify_player_(audio_service_) {
+                                                 .name = "clock_timer",
+                                                 .skip_unhandled_events = true};
+     esp_timer_create(&clock_timer_args, &clock_timer_handle_);
++
++    esp_timer_create_args_t tts_tail_timer_args = {
++        .callback =
++            [](void* arg) {
++                auto* app = static_cast<Application*>(arg);
++                app->Schedule([app]() { app->MaybeFinishTts(); });
++            },
++        .arg = this,
++        .dispatch_method = ESP_TIMER_TASK,
++        .name = "tts_tail",
++        .skip_unhandled_events = true};
++    esp_timer_create(&tts_tail_timer_args, &tts_tail_timer_);
+ }
+ 
+ Application::~Application() {
+@@ -53,6 +66,10 @@ Application::~Application() {
+         esp_timer_stop(clock_timer_handle_);
+         esp_timer_delete(clock_timer_handle_);
+     }
++    if (tts_tail_timer_ != nullptr) {
++        esp_timer_stop(tts_tail_timer_);
++        esp_timer_delete(tts_tail_timer_);
++    }
+     vEventGroupDelete(event_group_);
+ }
+ 
+@@ -68,45 +85,9 @@ void Application::Initialize() {
+     // Print board name/version info
+     display->SetChatMessage("system", SystemInfo::GetUserAgent().c_str());
+ 
+-    // Setup the audio service
+-    auto codec = board.GetAudioCodec();
+-    audio_service_.Initialize(codec);
+-    audio_service_.Start();
+-    ESP_LOGI(TAG, "After board/audio init");
+-    SystemInfo::PrintHeapStats();
+-
+-    AudioServiceCallbacks callbacks;
+-    callbacks.on_send_queue_available = [this]() {
+-        xEventGroupSetBits(event_group_, MAIN_EVENT_SEND_AUDIO);
+-    };
+-    callbacks.on_wake_word_detected = [this](const std::string& wake_word) {
+-        xEventGroupSetBits(event_group_, MAIN_EVENT_WAKE_WORD_DETECTED);
+-    };
+-    callbacks.on_vad_change = [this](bool speaking) {
+-        xEventGroupSetBits(event_group_, MAIN_EVENT_VAD_CHANGE);
+-    };
+-    callbacks.on_playback_drained = [this]() {
+-        xEventGroupSetBits(event_group_, MAIN_EVENT_PLAYBACK_DRAINED);
+-    };
+-    callbacks.on_playback_progress = [this](uint32_t playback_id, uint32_t media_position_ms) {
+-        notify_player_.OnPlaybackProgress(playback_id, media_position_ms);
+-    };
+-    audio_service_.SetCallbacks(callbacks);
+-
+-    // Add state change listeners
+-    state_machine_.AddStateChangeListener([this](DeviceState old_state, DeviceState new_state) {
+-        xEventGroupSetBits(event_group_, MAIN_EVENT_STATE_CHANGED);
+-    });
+-
+-    // Start the clock timer to update the status bar
+-    esp_timer_start_periodic(clock_timer_handle_, 1000000);
+-
+-    // Add MCP common tools (only once during initialization)
+-    auto& mcp_server = McpServer::GetInstance();
+-    mcp_server.AddCommonTools();
+-    mcp_server.AddUserOnlyTools();
+-
+-    // Set network event callback for UI updates and network state handling
++    // Wi-Fi static RX needs a contiguous internal DMA block (~1604 bytes).
++    // The audio codec's I2S buffers fragment that heap, so start the network
++    // first. esp_wifi_init inside StartNetwork returns before the connect attempt.
+     board.SetNetworkEventCallback([this](NetworkEvent event, const std::string& data) {
+         auto display = Board::GetInstance().GetDisplay();
+ 
+@@ -165,10 +146,46 @@ void Application::Initialize() {
+                 break;
+         }
+     });
+-
+-    // Start network asynchronously
+     board.StartNetwork();
+ 
++    // Setup the audio service
++    auto codec = board.GetAudioCodec();
++    audio_service_.Initialize(codec);
++    audio_service_.Start();
++    ESP_LOGI(TAG, "After board/audio init");
++    SystemInfo::PrintHeapStats();
++
++    AudioServiceCallbacks callbacks;
++    callbacks.on_send_queue_available = [this]() {
++        xEventGroupSetBits(event_group_, MAIN_EVENT_SEND_AUDIO);
++    };
++    callbacks.on_wake_word_detected = [this](const std::string& wake_word) {
++        xEventGroupSetBits(event_group_, MAIN_EVENT_WAKE_WORD_DETECTED);
++    };
++    callbacks.on_vad_change = [this](bool speaking) {
++        xEventGroupSetBits(event_group_, MAIN_EVENT_VAD_CHANGE);
++    };
++    callbacks.on_playback_drained = [this]() {
++        xEventGroupSetBits(event_group_, MAIN_EVENT_PLAYBACK_DRAINED);
++    };
++    callbacks.on_playback_progress = [this](uint32_t playback_id, uint32_t media_position_ms) {
++        notify_player_.OnPlaybackProgress(playback_id, media_position_ms);
++    };
++    audio_service_.SetCallbacks(callbacks);
++
++    // Add state change listeners
++    state_machine_.AddStateChangeListener([this](DeviceState old_state, DeviceState new_state) {
++        xEventGroupSetBits(event_group_, MAIN_EVENT_STATE_CHANGED);
++    });
++
++    // Start the clock timer to update the status bar
++    esp_timer_start_periodic(clock_timer_handle_, 1000000);
++
++    // Add MCP common tools (only once during initialization)
++    auto& mcp_server = McpServer::GetInstance();
++    mcp_server.AddCommonTools();
++    mcp_server.AddUserOnlyTools();
++
+     // Update the status bar immediately to show the network state
+     display->UpdateStatusBar(true);
+ }
+@@ -223,6 +240,11 @@ void Application::Run() {
+                 pending_listening_start_ = false;
+                 StartListeningAudio();
+             }
++            // tts stop stays in speaking until this utterance has actually
++            // played out. A quiet gap between 60 ms frames is not the end.
++            if (tts_stop_pending_.load() && GetDeviceState() == kDeviceStateSpeaking) {
++                MaybeFinishTts();
++            }
+         }
+ 
+         if (bits & MAIN_EVENT_TOGGLE_CHAT) {
+@@ -351,6 +373,13 @@ void Application::HandleActivationDoneEvent() {
+ 
+     // Release OTA object after activation is complete
+     ota_.reset();
++
++    // Create WakeNet before modem sleep. MAX_MODEM enters
++    // phy_track_pll_init while AFE is carving internal RAM and aborts
++    // with ESP_ERR_NO_MEM. EnableWakeWordDetection also opens the codec
++    // first, so the speaker DMA exists before that carve.
++    audio_service_.EnableWakeWordDetection(true);
++
+     auto& board = Board::GetInstance();
+     board.SetPowerSaveLevel(PowerSaveLevel::LOW_POWER);
+ 
+@@ -442,6 +471,7 @@ void Application::CheckAssetsVersion() {
  void Application::CheckNewVersion() {
      const int MAX_RETRY = 10;
      int retry_count = 0;
@@ -16,7 +170,7 @@ index 31de205..50096d8 100644
      int retry_delay = 10;  // Initial retry delay in seconds
  
      auto& board = Board::GetInstance();
-@@ -499,15 +501,18 @@ void Application::CheckNewVersion() {
+@@ -499,15 +529,18 @@ void Application::CheckNewVersion() {
  
          // No new version, mark the current version as valid
          ota_->MarkCurrentVersionValid();
@@ -39,7 +193,108 @@ index 31de205..50096d8 100644
          }
  
          // This will block the loop until the activation is done or timeout
-@@ -725,30 +730,6 @@ void Application::InitializeProtocol() {
+@@ -552,8 +585,16 @@ void Application::InitializeProtocol() {
+     });
+ 
+     protocol_->OnIncomingAudio([this](std::unique_ptr<AudioStreamPacket> packet) {
+-        if (GetDeviceState() == kDeviceStateSpeaking) {
+-            audio_service_.PushPacketToDecodeQueue(std::move(packet));
++        // tts start is scheduled onto the main loop, which is often busy
++        // sending microphone audio. The UDP utterance arrives before the
++        // state actually becomes speaking, and it keeps arriving after tts
++        // stop. Accept packets until the tail grace below clears this flag.
++        if (!downlink_audio_allowed_.load()) {
++            return;
++        }
++        last_downlink_us_.store(esp_timer_get_time());
++        if (!audio_service_.PushPacketToDecodeQueue(std::move(packet))) {
++            ESP_LOGW(TAG, "Dropped downlink audio, decode queue full");
+         }
+     });
+ 
+@@ -568,6 +609,9 @@ void Application::InitializeProtocol() {
+     });
+ 
+     protocol_->OnAudioChannelClosed([this, &board]() {
++        downlink_audio_allowed_.store(false);
++        tts_epoch_.fetch_add(1);
++        tts_stop_pending_.store(false);
+         board.SetPowerSaveLevel(PowerSaveLevel::LOW_POWER);
+         Schedule([this]() {
+             auto display = Board::GetInstance().GetDisplay();
+@@ -576,6 +620,29 @@ void Application::InitializeProtocol() {
+         });
+     });
+ 
++    // A dead MQTT link never delivers tts stop, so the speech bubble stays
++    // in circular scroll. Leave speaking and clear the text.
++    protocol_->OnDisconnected([this]() {
++        downlink_audio_allowed_.store(false);
++        tts_epoch_.fetch_add(1);
++        tts_stop_pending_.store(false);
++        Schedule([this]() {
++            auto state = GetDeviceState();
++            if (state != kDeviceStateSpeaking && state != kDeviceStateListening &&
++                state != kDeviceStateConnecting) {
++                return;
++            }
++            aborted_ = true;
++            audio_service_.ResetDecoder();
++            if (protocol_ && protocol_->IsAudioChannelOpened()) {
++                protocol_->CloseAudioChannel(false);
++            } else {
++                Board::GetInstance().GetDisplay()->SetChatMessage("system", "");
++                SetDeviceState(kDeviceStateIdle);
++            }
++        });
++    });
++
+     protocol_->OnIncomingJson([this, display](const cJSON* root) {
+         // Parse JSON data
+         auto type = cJSON_GetObjectItem(root, "type");
+@@ -622,19 +689,34 @@ void Application::InitializeProtocol() {
+                 return;
+             }
+             if (strcmp(state->valuestring, "start") == 0) {
++                // Drop the ready chime before the utterance arrives, then
++                // accept UDP audio immediately. SetDeviceState(speaking)
++                // must not reset again or it deletes this utterance.
++                // A new utterance also cancels a previous tail wait.
++                tts_epoch_.fetch_add(1);
++                tts_stop_pending_.store(false);
++                last_downlink_us_.store(0);
++                audio_service_.ResetDecoder();
++                downlink_audio_allowed_.store(true);
++                ESP_LOGI(TAG, "Accepting downlink audio");
+                 Schedule([this]() {
+                     aborted_ = false;
+                     SetDeviceState(kDeviceStateSpeaking);
+                 });
+             } else if (strcmp(state->valuestring, "stop") == 0) {
+-                Schedule([this]() {
+-                    if (GetDeviceState() == kDeviceStateSpeaking) {
+-                        if (listening_mode_ == kListeningModeManualStop) {
+-                            SetDeviceState(kDeviceStateIdle);
+-                        } else {
+-                            SetDeviceState(kDeviceStateListening);
+-                        }
++                // The server sends stop before the UDP tail arrives. Keep
++                // accepting and playing, and leave speaking only once playback
++                // has been quiet for a short grace period.
++                uint32_t epoch = tts_epoch_.load();
++                ESP_LOGI(TAG, "TTS stop, holding playback");
++                Schedule([this, epoch]() {
++                    if (tts_epoch_.load() != epoch) {
++                        return;
+                     }
++                    tts_stop_pending_.store(true);
++                    tts_stop_epoch_ = epoch;
++                    tts_stop_us_ = esp_timer_get_time();
++                    MaybeFinishTts();
+                 });
+             } else if (strcmp(state->valuestring, "sentence_start") == 0) {
+                 auto text = cJSON_GetObjectItem(root, "text");
+@@ -725,30 +807,6 @@ void Application::InitializeProtocol() {
      protocol_->Start();
  }
  
@@ -70,7 +325,7 @@ index 31de205..50096d8 100644
  void Application::Alert(const char* status, const char* message, const char* emotion,
                          const std::string_view& sound) {
      ESP_LOGW(TAG, "Alert [%s] %s: %s", emotion, status, message);
-@@ -833,6 +814,7 @@ void Application::ContinueOpenAudioChannel(ListeningMode mode) {
+@@ -833,6 +891,7 @@ void Application::ContinueOpenAudioChannel(ListeningMode mode) {
          if (!protocol_->OpenAudioChannel()) {
              // Return to idle so the device is not stuck in the connecting
              // state (not every failure path reports a network error)
@@ -78,7 +333,7 @@ index 31de205..50096d8 100644
              SetDeviceState(kDeviceStateIdle);
              return;
          }
-@@ -970,6 +952,7 @@ void Application::ContinueWakeWordInvoke(const std::string& wake_word) {
+@@ -970,6 +1029,7 @@ void Application::ContinueWakeWordInvoke(const std::string& wake_word) {
              // Return to idle so the device is not stuck in the connecting
              // state (not every failure path reports a network error), and
              // wake word detection is re-enabled by the idle state handler.
@@ -86,11 +341,153 @@ index 31de205..50096d8 100644
              SetDeviceState(kDeviceStateIdle);
              return;
          }
+@@ -1028,17 +1088,11 @@ void Application::HandleStateChangedEvent() {
+             display->SetStatus(Lang::Strings::LISTENING);
+             display->SetEmotion("neutral");
+ 
+-            // Make sure the audio processor is running
++            // Make sure the audio processor is running. Do not wait for playback
++            // to drain: a stuck startup sound leaves the listening state with the
++            // microphone off, so a tap or wake word never sends audio.
+             if (play_popup_on_listening_ || !audio_service_.IsAudioProcessorRunning()) {
+-                // For auto mode, wait for the playback queue to drain before enabling
+-                // voice processing. This prevents audio truncation when STOP arrives
+-                // late due to network jitter. Instead of blocking the main loop here,
+-                // defer the start until MAIN_EVENT_PLAYBACK_DRAINED arrives.
+-                if (listening_mode_ == kListeningModeAutoStop && !audio_service_.IsPlaybackIdle()) {
+-                    pending_listening_start_ = true;
+-                } else {
+-                    StartListeningAudio();
+-                }
++                StartListeningAudio();
+             } else {
+                 ConfigureWakeWordForListening();
+             }
+@@ -1051,7 +1105,9 @@ void Application::HandleStateChangedEvent() {
+                 // Only AFE wake word can be detected in speaking mode
+                 audio_service_.EnableWakeWordDetection(audio_service_.IsAfeWakeWord());
+             }
+-            audio_service_.ResetDecoder();
++            if (tts_stop_pending_.load()) {
++                Schedule([this]() { MaybeFinishTts(); });
++            }
+             break;
+         case kDeviceStateNotifying:
+             display->SetStatus(Lang::Strings::SPEAKING);
+@@ -1068,6 +1124,61 @@ void Application::HandleStateChangedEvent() {
+     }
+ }
+ 
++void Application::ArmTtsTailTimer(int64_t delay_us) {
++    if (tts_tail_timer_ == nullptr) {
++        return;
++    }
++    if (delay_us < 20000) {
++        delay_us = 20000;
++    }
++    esp_timer_stop(tts_tail_timer_);
++    esp_timer_start_once(tts_tail_timer_, delay_us);
++}
++
++void Application::MaybeFinishTts() {
++    // Runs on the main loop. tts stop must not enter listening while UDP
++    // audio for this utterance is still arriving: listening turns the mic
++    // back on and ResetDecoder() drops whatever is queued.
++    if (!tts_stop_pending_.load() || tts_epoch_.load() != tts_stop_epoch_) {
++        return;
++    }
++    if (GetDeviceState() != kDeviceStateSpeaking) {
++        return;
++    }
++    if (!audio_service_.IsPlaybackIdle()) {
++        return;
++    }
++
++    constexpr int64_t kTtsTailGraceUs = 1500 * 1000;
++    int64_t last_downlink = last_downlink_us_.load();
++    int64_t anchor = tts_stop_us_;
++    if (last_downlink > anchor) {
++        anchor = last_downlink;
++    }
++    int64_t now = esp_timer_get_time();
++    if (anchor > 0 && now - anchor < kTtsTailGraceUs) {
++        ArmTtsTailTimer(kTtsTailGraceUs - (now - anchor));
++        return;
++    }
++    if (tts_epoch_.load() != tts_stop_epoch_ || !audio_service_.IsPlaybackIdle()) {
++        return;
++    }
++
++    downlink_audio_allowed_.store(false);
++    if (tts_epoch_.load() != tts_stop_epoch_ || !audio_service_.IsPlaybackIdle()) {
++        downlink_audio_allowed_.store(true);
++        ArmTtsTailTimer(kTtsTailGraceUs);
++        return;
++    }
++    tts_stop_pending_.store(false);
++    ESP_LOGI(TAG, "TTS playback finished");
++    if (listening_mode_ == kListeningModeManualStop) {
++        SetDeviceState(kDeviceStateIdle);
++    } else {
++        SetDeviceState(kDeviceStateListening);
++    }
++}
++
+ void Application::StartListeningAudio() {
+     // Runs in the main loop, either directly from HandleStateChangedEvent or
+     // deferred via MAIN_EVENT_PLAYBACK_DRAINED once the playback queue drains.
+@@ -1175,6 +1286,10 @@ void Application::Schedule(std::function<void()>&& callback) {
+ void Application::AbortSpeaking(AbortReason reason) {
+     ESP_LOGI(TAG, "Abort speaking");
+     aborted_ = true;
++    tts_epoch_.fetch_add(1);
++    tts_stop_pending_.store(false);
++    downlink_audio_allowed_.store(false);
++    audio_service_.ResetDecoder();
+     if (protocol_) {
+         protocol_->SendAbortSpeaking(reason);
+     }
 diff --git a/main/application.h b/main/application.h
-index f2b9a00..68f01d1 100644
+index f2b9a00..9d4fc5a 100644
 --- a/main/application.h
 +++ b/main/application.h
-@@ -180,7 +180,6 @@ private:
+@@ -6,6 +6,7 @@
+ #include <freertos/task.h>
+ #include <esp_timer.h>
+ 
++#include <atomic>
+ #include <string>
+ #include <mutex>
+ #include <deque>
+@@ -151,6 +152,18 @@ private:
+     bool assets_version_checked_ = false;
+     bool play_popup_on_listening_ = false;  // Flag to play popup sound after state changes to listening
+     bool pending_listening_start_ = false;  // Waiting for playback to drain before starting listening (auto mode)
++    // Set from the MQTT task as soon as tts start arrives. The speaking state
++    // itself is applied later on the main loop, and the server often sends the
++    // whole utterance before that runs.
++    std::atomic<bool> downlink_audio_allowed_{false};
++    // tts stop arrives before the UDP tail. Stay in speaking until playback
++    // has been idle and no packet has arrived for a short grace period.
++    std::atomic<bool> tts_stop_pending_{false};
++    std::atomic<uint32_t> tts_epoch_{0};
++    std::atomic<int64_t> last_downlink_us_{0};
++    uint32_t tts_stop_epoch_ = 0;
++    int64_t tts_stop_us_ = 0;
++    esp_timer_handle_t tts_tail_timer_ = nullptr;
+     int clock_ticks_ = 0;
+     TaskHandle_t activation_task_handle_ = nullptr;
+ 
+@@ -168,6 +181,8 @@ private:
+     void BeginWakeWordInvoke(const std::string& wake_word);
+     void ContinueWakeWordInvoke(const std::string& wake_word);
+     void StartListeningAudio();
++    void MaybeFinishTts();
++    void ArmTtsTailTimer(int64_t delay_us);
+     void ConfigureWakeWordForListening();
+     void StartNotification(std::string audio_url, std::vector<NotifySubtitle> subtitles);
+     void StopNotification();
+@@ -180,7 +195,6 @@ private:
      void CheckAssetsVersion();
      void CheckNewVersion();
      void InitializeProtocol();
@@ -98,6 +495,360 @@ index f2b9a00..68f01d1 100644
      void SetListeningMode(ListeningMode mode);
      ListeningMode GetDefaultListeningMode() const;
      
+diff --git a/main/audio/audio_service.cc b/main/audio/audio_service.cc
+index 7f7582b..6e375d3 100644
+--- a/main/audio/audio_service.cc
++++ b/main/audio/audio_service.cc
+@@ -1,4 +1,5 @@
+ #include "audio_service.h"
++#include <esp_heap_caps.h>
+ #include <esp_log.h>
+ #include <cstring>
+ 
+@@ -160,14 +161,56 @@ void AudioService::Start() {
+         "audio_output", 2048, this, 4, &audio_output_task_handle_);
+ #endif
+ 
+-    /* Start the opus codec task */
+-    xTaskCreate(
+-        [](void* arg) {
+-            AudioService* audio_service = (AudioService*)arg;
+-            audio_service->OpusCodecTask();
+-            vTaskDelete(NULL);
+-        },
+-        "opus_codec", 2048 * 12, this, 2, &opus_codec_task_handle_);
++    /* Decode only. Encoding runs on its own task so a stuck decoder cannot
++     * drop every microphone frame. The internal heap is fragmented down to
++     * an 8KB hole once Wi-Fi is up, so the 24KB xTaskCreate stack never
++     * existed and every downlink packet was dropped. */
++    if (opus_codec_task_handle_ == nullptr) {
++        constexpr uint32_t kDecodeStackBytes = 48 * 1024;
++        if (opus_decode_stack_ == nullptr) {
++            opus_decode_stack_ = static_cast<StackType_t*>(heap_caps_aligned_alloc(
++                16, kDecodeStackBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
++        }
++        if (opus_decode_tcb_ == nullptr) {
++            opus_decode_tcb_ = static_cast<StaticTask_t*>(
++                heap_caps_malloc(sizeof(StaticTask_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
++        }
++        if (opus_decode_stack_ == nullptr || opus_decode_tcb_ == nullptr) {
++            ESP_LOGE(TAG, "Failed to allocate opus decode task memory");
++        } else {
++            opus_codec_task_handle_ = xTaskCreateStatic(
++                [](void* arg) { static_cast<AudioService*>(arg)->OpusCodecTask(); },
++                "opus_codec", kDecodeStackBytes, this, 5, opus_decode_stack_, opus_decode_tcb_);
++            if (opus_codec_task_handle_ == nullptr) {
++                ESP_LOGE(TAG, "Failed to create opus decode task");
++            }
++        }
++    }
++
++    /* PSRAM stack: after WakeNet there is not enough internal RAM for this.
++     * esp_opus_enc_process overflowed a 16KB stack on the first frame.
++     * The task lives for the process and waits while the service is stopped. */
++    if (opus_encode_task_handle_ == nullptr) {
++        constexpr uint32_t kEncodeStackBytes = 48 * 1024;
++        if (opus_encode_stack_ == nullptr) {
++            opus_encode_stack_ = static_cast<StackType_t*>(heap_caps_aligned_alloc(
++                16, kEncodeStackBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
++        }
++        if (opus_encode_tcb_ == nullptr) {
++            opus_encode_tcb_ = static_cast<StaticTask_t*>(
++                heap_caps_malloc(sizeof(StaticTask_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
++        }
++        if (opus_encode_stack_ == nullptr || opus_encode_tcb_ == nullptr) {
++            ESP_LOGE(TAG, "Failed to allocate opus encode task memory");
++        } else {
++            opus_encode_task_handle_ = xTaskCreateStatic(
++                [](void* arg) { static_cast<AudioService*>(arg)->OpusEncodeTask(); },
++                "opus_encode", kEncodeStackBytes, this, 5, opus_encode_stack_, opus_encode_tcb_);
++            if (opus_encode_task_handle_ == nullptr) {
++                ESP_LOGE(TAG, "Failed to create opus encode task");
++            }
++        }
++    }
+ }
+ 
+ void AudioService::Stop() {
+@@ -264,7 +307,9 @@ void AudioService::AudioInputTask() {
+             // Recheck the active state in this task. Audio capture may have been
+             // enabled after the timer posted the stop request.
+             bits = xEventGroupGetBits(event_group_);
+-            if ((bits & kAudioInputActiveBits) == 0) {
++            // Do not close the ADC after WakeNet. Re-opening allocates I2S DMA
++            // again and panics once the largest internal block is about 1KB.
++            if ((bits & kAudioInputActiveBits) == 0 && !audio_engine_initialized_) {
+                 if (codec_->input_enabled()) {
+                     codec_->EnableInput(false);
+                 }
+@@ -379,10 +424,11 @@ void AudioService::AudioOutputTask() {
+ }
+ 
+ void AudioService::OpusCodecTask() {
++    ESP_LOGI(TAG, "Opus decode task started");
+     while (true) {
+         std::unique_lock<std::mutex> lock(audio_queue_mutex_);
+         audio_queue_cv_.wait(lock, [this]() {
+-            return service_stopped_.load() || !audio_encode_queue_.empty() ||
++            return service_stopped_.load() ||
+                    (!audio_decode_queue_.empty() &&
+                     audio_playback_queue_.size() < MAX_PLAYBACK_TASKS_IN_QUEUE);
+         });
+@@ -441,6 +487,10 @@ void AudioService::OpusCodecTask() {
+                         task.pcm = std::move(resampled);
+                     }
+                     decoded = true;
++                    if (debug_statistics_.decode_count < 3) {
++                        ESP_LOGI(TAG, "Decoded downlink packet (%u samples)",
++                                 (unsigned)task.pcm.size());
++                    }
+                 } else {
+                     ESP_LOGE(TAG, "Failed to decode audio after resize, error code: %d", ret);
+                 }
+@@ -460,73 +510,92 @@ void AudioService::OpusCodecTask() {
+             if (notify_drained && callbacks_.on_playback_drained) {
+                 callbacks_.on_playback_drained();
+             }
+-            lock.lock();
+         }
+-        /* Encode the audio to send queue */
+-        if (!audio_encode_queue_.empty()) {
+-            auto task = std::move(audio_encode_queue_.front());
+-            audio_encode_queue_.pop_front();
+-            audio_queue_cv_.notify_all();
+-            lock.unlock();
++    }
+ 
+-            auto packet = std::make_unique<AudioStreamPacket>();
+-            packet->frame_duration = OPUS_FRAME_DURATION_MS;
+-            packet->sample_rate = 16000;
+-            packet->timestamp = task.timestamp;
++    ESP_LOGW(TAG, "Opus codec task stopped");
++}
+ 
+-            if (opus_encoder_ != nullptr && task.pcm.size() == encoder_frame_size_) {
+-                packet->payload.resize(encoder_outbuf_size_);
+-                esp_audio_enc_in_frame_t in = {
+-                    .buffer = (uint8_t*)(task.pcm.data()),
+-                    .len = (uint32_t)(encoder_frame_size_ * sizeof(int16_t)),
+-                };
+-                esp_audio_enc_out_frame_t out = {
+-                    .buffer = packet->payload.data(),
+-                    .len = (uint32_t)encoder_outbuf_size_,
+-                    .encoded_bytes = 0,
+-                };
+-                auto ret = esp_opus_enc_process(opus_encoder_, &in, &out);
+-                if (ret == ESP_AUDIO_ERR_OK) {
+-                    packet->payload.resize(out.encoded_bytes);
+-
+-                    if (task.type == kAudioTaskTypeEncodeToSendQueue) {
+-                        {
+-                            std::lock_guard<std::mutex> lock2(audio_queue_mutex_);
+-                            /* Never let a full send queue stall encoding: stale realtime
+-                             * audio is useless to the server, so drop the oldest packet. */
+-                            if (audio_send_queue_.size() >= MAX_SEND_PACKETS_IN_QUEUE) {
+-                                audio_send_queue_.pop_front();
+-                            }
+-                            audio_send_queue_.push_back(std::move(packet));
+-                        }
+-                        if (callbacks_.on_send_queue_available) {
+-                            callbacks_.on_send_queue_available();
+-                        }
+-                    } else if (task.type == kAudioTaskTypeEncodeToTestingQueue) {
+-                        bool testing_queue_full = false;
+-                        {
+-                            std::lock_guard<std::mutex> lock2(audio_queue_mutex_);
+-                            testing_queue_full = !audio_testing_queue_.push_back(std::move(packet));
+-                        }
+-                        if (testing_queue_full && callbacks_.on_audio_testing_queue_full) {
+-                            callbacks_.on_audio_testing_queue_full();
++void AudioService::OpusEncodeTask() {
++    ESP_LOGI(TAG, "Opus encode task started");
++    while (true) {
++        std::unique_lock<std::mutex> lock(audio_queue_mutex_);
++        audio_queue_cv_.wait(lock, [this]() {
++            return !service_stopped_.load() && !audio_encode_queue_.empty();
++        });
++
++        auto task = std::move(audio_encode_queue_.front());
++        audio_encode_queue_.pop_front();
++        audio_queue_cv_.notify_all();
++        lock.unlock();
++
++        if (service_stopped_.load()) {
++            continue;
++        }
++
++        auto packet = std::make_unique<AudioStreamPacket>();
++        packet->frame_duration = OPUS_FRAME_DURATION_MS;
++        packet->sample_rate = 16000;
++        packet->timestamp = task.timestamp;
++
++        if (opus_encoder_ != nullptr && task.pcm.size() == encoder_frame_size_) {
++            if (debug_statistics_.encode_count < 3) {
++                ESP_LOGI(TAG, "Encoding uplink frame %u samples", (unsigned)task.pcm.size());
++            }
++            packet->payload.resize(encoder_outbuf_size_);
++            esp_audio_enc_in_frame_t in = {
++                .buffer = (uint8_t*)(task.pcm.data()),
++                .len = (uint32_t)(encoder_frame_size_ * sizeof(int16_t)),
++            };
++            esp_audio_enc_out_frame_t out = {
++                .buffer = packet->payload.data(),
++                .len = (uint32_t)encoder_outbuf_size_,
++                .encoded_bytes = 0,
++            };
++            auto ret = esp_opus_enc_process(opus_encoder_, &in, &out);
++            if (ret == ESP_AUDIO_ERR_OK) {
++                packet->payload.resize(out.encoded_bytes);
++
++                if (task.type == kAudioTaskTypeEncodeToSendQueue) {
++                    {
++                        std::lock_guard<std::mutex> lock2(audio_queue_mutex_);
++                        /* Never let a full send queue stall encoding: stale realtime
++                         * audio is useless to the server, so drop the oldest packet. */
++                        if (audio_send_queue_.size() >= MAX_SEND_PACKETS_IN_QUEUE) {
++                            audio_send_queue_.pop_front();
+                         }
++                        audio_send_queue_.push_back(std::move(packet));
++                    }
++                    if (callbacks_.on_send_queue_available) {
++                        callbacks_.on_send_queue_available();
++                    }
++                } else if (task.type == kAudioTaskTypeEncodeToTestingQueue) {
++                    bool testing_queue_full = false;
++                    {
++                        std::lock_guard<std::mutex> lock2(audio_queue_mutex_);
++                        testing_queue_full = !audio_testing_queue_.push_back(std::move(packet));
++                    }
++                    if (testing_queue_full && callbacks_.on_audio_testing_queue_full) {
++                        callbacks_.on_audio_testing_queue_full();
+                     }
+-                    debug_statistics_.encode_count++;
+-                } else {
+-                    ESP_LOGE(TAG, "Failed to encode audio, error code: %d", ret);
++                }
++                debug_statistics_.encode_count++;
++                if (debug_statistics_.encode_count <= 3 ||
++                    debug_statistics_.encode_count % 50 == 0) {
++                    ESP_LOGI(TAG, "Encoded uplink packet #%lu (%u bytes)",
++                             (unsigned long)debug_statistics_.encode_count,
++                             (unsigned)out.encoded_bytes);
+                 }
+             } else {
+-                ESP_LOGE(TAG,
+-                         "Failed to encode audio: encoder not configured or invalid frame size "
+-                         "(got %u, expected %u)",
+-                         task.pcm.size(), encoder_frame_size_);
++                ESP_LOGE(TAG, "Failed to encode audio, error code: %d", ret);
+             }
+-            lock.lock();
++        } else {
++            ESP_LOGE(TAG,
++                     "Failed to encode audio: encoder not configured or invalid frame size "
++                     "(got %u, expected %u)",
++                     task.pcm.size(), encoder_frame_size_);
+         }
+     }
+-
+-    ESP_LOGW(TAG, "Opus codec task stopped");
+ }
+ 
+ void AudioService::SetDecodeSampleRate(int sample_rate, int frame_duration) {
+@@ -796,15 +865,18 @@ bool AudioService::IsPlaybackIdle() {
+ }
+ 
+ void AudioService::ResetDecoder() {
+-    bool notify_drained = false;
+     {
+-        std::lock_guard<std::mutex> lock(audio_queue_mutex_);
+-        ++playback_generation_;
+-        std::unique_lock<std::mutex> decoder_lock(decoder_mutex_);
++        // Drop the decoder lock before taking the queue lock. The decode
++        // task holds the decoder lock and then waits for the queue lock.
++        std::lock_guard<std::mutex> decoder_lock(decoder_mutex_);
+         if (opus_decoder_ != nullptr) {
+             esp_opus_dec_reset(opus_decoder_);
+         }
+-        decoder_lock.unlock();
++    }
++    bool notify_drained = false;
++    {
++        std::lock_guard<std::mutex> lock(audio_queue_mutex_);
++        ++playback_generation_;
+         timestamp_queue_.clear();
+         audio_decode_queue_.clear();
+         audio_playback_queue_.clear();
+@@ -831,6 +903,12 @@ bool AudioService::MarkPlaybackDrainedLocked() {
+ }
+ 
+ void AudioService::CheckAndUpdateAudioPowerState() {
++    // Leave the codec open once either direction is enabled. Closing it frees
++    // the I2S DMA buffers. WakeNet leaves about 1KB contiguous, so the next
++    // esp_codec_dev_open fails in i2s_alloc_dma_desc and the driver panics.
++    if (codec_ != nullptr && (codec_->input_enabled() || codec_->output_enabled())) {
++        return;
++    }
+     auto now = std::chrono::steady_clock::now();
+     auto input_elapsed =
+         std::chrono::duration_cast<std::chrono::milliseconds>(now - last_input_time_).count();
+@@ -871,6 +949,21 @@ bool AudioService::InitializeAudioEngine() {
+     if (audio_engine_initialized_) {
+         return true;
+     }
++    // 32-bit speaker DMA is about 2KB per descriptor. After WakeNet the
++    // largest internal block is about 1KB, so open the codec while the
++    // 8KB hole is still there. Later EnableInput/EnableOutput return
++    // immediately and do not reallocate.
++    if (!codec_->output_enabled()) {
++        codec_->EnableOutput(true);
++    }
++    if (!codec_->input_enabled()) {
++        codec_->EnableInput(true);
++    }
++    last_output_time_ = std::chrono::steady_clock::now();
++    last_input_time_ = std::chrono::steady_clock::now();
++    ESP_LOGI(TAG, "Codec open before AFE: free=%u largest=%u",
++             heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
++             heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+     if (!audio_engine_->Initialize(codec_, OPUS_FRAME_DURATION_MS, models_list_)) {
+         ESP_LOGE(TAG, "Failed to initialize audio engine");
+         return false;
+diff --git a/main/audio/audio_service.h b/main/audio/audio_service.h
+index f8b510f..15b6a18 100644
+--- a/main/audio/audio_service.h
++++ b/main/audio/audio_service.h
+@@ -39,7 +39,9 @@
+ 
+ #define OPUS_FRAME_DURATION_MS 60
+ #define MAX_ENCODE_TASKS_IN_QUEUE 2
+-#define MAX_PLAYBACK_TASKS_IN_QUEUE 2
++/* 2 frames (~120ms) underruns too easily under StackChan UI/AFE load.
++ * 4 frames (~240ms) adds ~5.6KB peak PCM at 24kHz and gives decode room to breathe. */
++#define MAX_PLAYBACK_TASKS_IN_QUEUE 4
+ #define MAX_DECODE_PACKETS_IN_QUEUE (1200 / OPUS_FRAME_DURATION_MS)
+ #define MAX_SEND_PACKETS_IN_QUEUE (2400 / OPUS_FRAME_DURATION_MS)
+ #define AUDIO_TESTING_MAX_DURATION_MS 10000
+@@ -178,6 +180,11 @@ private:
+     TaskHandle_t audio_input_task_handle_ = nullptr;
+     TaskHandle_t audio_output_task_handle_ = nullptr;
+     TaskHandle_t opus_codec_task_handle_ = nullptr;
++    TaskHandle_t opus_encode_task_handle_ = nullptr;
++    StackType_t* opus_decode_stack_ = nullptr;
++    StaticTask_t* opus_decode_tcb_ = nullptr;
++    StackType_t* opus_encode_stack_ = nullptr;
++    StaticTask_t* opus_encode_tcb_ = nullptr;
+     std::mutex audio_queue_mutex_;
+     std::condition_variable audio_queue_cv_;
+     // Testing records up to AUDIO_TESTING_MAX_DURATION_MS, then swaps into the
+@@ -214,6 +221,7 @@ private:
+     void AudioInputTask();
+     void AudioOutputTask();
+     void OpusCodecTask();
++    void OpusEncodeTask();
+     void PushTaskToEncodeQueue(AudioTaskType type, std::vector<int16_t>&& pcm);
+     bool InitializeAudioEngine();
+     void SetDecodeSampleRate(int sample_rate, int frame_duration);
 diff --git a/main/boards/common/esp_video.cc b/main/boards/common/esp_video.cc
 index 2f31a49..4cf6f63 100644
 --- a/main/boards/common/esp_video.cc
@@ -598,3 +1349,19 @@ index eda3fd7..ce17ee5 100644
      bool has_serial_number_ = false;
      bool has_activation_challenge_ = false;
      std::string current_version_;
+diff --git a/main/protocols/mqtt_protocol.cc b/main/protocols/mqtt_protocol.cc
+index 75c4209..1cd3eec 100644
+--- a/main/protocols/mqtt_protocol.cc
++++ b/main/protocols/mqtt_protocol.cc
+@@ -363,6 +363,11 @@ bool MqttProtocol::OpenAudioChannel() {
+             remote_sequence_ = sequence;
+         }
+         last_incoming_time_ = std::chrono::steady_clock::now();
++        if (remote_sequence_ <= 3 || remote_sequence_ % 50 == 0) {
++            ESP_LOGI(TAG, "Downlink audio #%lu (%u bytes)",
++                     static_cast<unsigned long>(remote_sequence_),
++                     static_cast<unsigned>(decrypted_size));
++        }
+         if (on_incoming_audio_ != nullptr) {
+             on_incoming_audio_(std::move(packet));
+         }

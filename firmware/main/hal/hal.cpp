@@ -151,11 +151,14 @@ static void _stackchan_update_task(void* param)
 
         tools::update_reminders();
 
-        LvglLockGuard lock;
-
+        // Throttle avatar updates while speaking/listening, but do not hold the
+        // LVGL lock across the delay — that starved other LVGL users for ~100ms
+        // every cycle and amplified TTS underruns.
         if (!hal_bridge::is_xiaozhi_idle()) {
             vTaskDelay(pdMS_TO_TICKS(100));
         }
+
+        LvglLockGuard lock;
 
         GetStackChan().update();
 
