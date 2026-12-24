@@ -11,8 +11,8 @@
 #include <string_view>
 
 #include <driver/usb_serial_jtag.h>
+#include <driver/usb_serial_jtag_vfs.h>
 #include <esp_system.h>
-#include <esp_vfs_usb_serial_jtag.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <mooncake_log.h>
@@ -145,7 +145,7 @@ void start_usb_wifi_console()
         mclog::tagError(kTag, "USB Serial/JTAG driver install failed: {}", esp_err_to_name(install_err));
         return;
     }
-    esp_vfs_usb_serial_jtag_use_driver();
+    usb_serial_jtag_vfs_use_driver();
 
     const BaseType_t created =
         xTaskCreate(console_task, "usb_wifi", 4096, nullptr, 4, nullptr);

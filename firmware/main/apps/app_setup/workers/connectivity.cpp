@@ -11,6 +11,8 @@
 #include <hal/hal.h>
 #include <wifi_manager.h>
 #include <ssid_manager.h>
+#include <esp_event.h>
+#include <esp_wifi.h>
 #include <assets/lang_config.h>
 #include <smooth_ui_toolkit.hpp>
 #include <memory>
@@ -37,14 +39,23 @@ WifiSetupWorker::WifiSetupWorker()
         wifi.Initialize(config);
     }
 
-    // Set callback to detect when iPhone/device joins the SoftAP
-    wifi.SetEventCallback([this](WifiEvent event, const std::string& data) {
-        if (event == WifiEvent::ConfigApStationConnected) {
-            _sta_connected = true;
-        } else if (event == WifiEvent::ConfigApStationDisconnected) {
-            _sta_connected = false;
-        }
-    });
+    // 3.3.1 has no SoftAP station events. Watch the Wi-Fi driver events instead.
+    // Keep replacing the board callback so setup does not also handle them.
+    wifi.SetEventCallback([](WifiEvent, const std::string&) {});
+    esp_event_handler_instance_t handler = nullptr;
+    if (esp_event_handler_instance_register(
+            WIFI_EVENT, ESP_EVENT_ANY_ID,
+            [](void* arg, esp_event_base_t, int32_t event_id, void*) {
+                auto* self = static_cast<WifiSetupWorker*>(arg);
+                if (event_id == WIFI_EVENT_AP_STACONNECTED) {
+                    self->_sta_connected = true;
+                } else if (event_id == WIFI_EVENT_AP_STADISCONNECTED) {
+                    self->_sta_connected = false;
+                }
+            },
+            this, &handler) == ESP_OK) {
+        _ap_sta_handler = handler;
+    }
 
     if (!wifi.IsConfigMode()) {
         wifi.StartConfigAp();
@@ -61,6 +72,11 @@ WifiSetupWorker::WifiSetupWorker()
 
 WifiSetupWorker::~WifiSetupWorker()
 {
+    if (_ap_sta_handler != nullptr) {
+        esp_event_handler_instance_unregister(
+            WIFI_EVENT, ESP_EVENT_ANY_ID, static_cast<esp_event_handler_instance_t>(_ap_sta_handler));
+        _ap_sta_handler = nullptr;
+    }
     auto& wifi = WifiManager::GetInstance();
     if (wifi.IsConfigMode()) {
         wifi.StopConfigAp();
