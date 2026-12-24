@@ -35,7 +35,15 @@ idf.py flash
 
 ### USB Wi-Fi setup from a Mac
 
-The SoftAP portal (`StackChan-XXXX` / `http://192.168.4.1`) is still available. To keep the Mac on the venue Wi-Fi, connect CoreS3 over USB-C and send credentials on the serial console.
+The SoftAP portal (`StackChan-XXXX` / `http://192.168.4.1`) is still available. To keep the Mac on the venue Wi-Fi, connect CoreS3 over USB-C and run the interactive helper:
+
+```bash
+bash firmware/scripts/macos_usb_wifi_setup.sh
+```
+
+The script lists `/dev/cu.usbmodem*` devices, reads the current SSID when macOS allows it, loads the saved password from the keychain without printing it, and sends a quoted `wifi set` command. After the reboot, open a network app such as AI Agent. The launcher does not start station mode by itself.
+
+Manual serial fallback:
 
 ```bash
 ls /dev/cu.usbmodem*
@@ -47,10 +55,11 @@ Then type:
 ```text
 wifi set VenueWifi secret
 wifi set "Cafe WiFi" "pass word"
+wifi set "InternationalRescue#1" "pass word"
 wifi help
 ```
 
-Leave `screen` with Ctrl-A then K. StackChan stores the credentials in the existing `wifi` NVS namespace and reboots into station mode. Other NVS data is left intact.
+Leave `screen` with Ctrl-A then K. StackChan stores the credentials in the existing `wifi` NVS namespace and reboots. Other NVS data is left intact. Open a network app such as AI Agent afterward so station mode can start.
 
 Limits:
 
