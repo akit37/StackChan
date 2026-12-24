@@ -41,7 +41,7 @@ The SoftAP portal (`StackChan-XXXX` / `http://192.168.4.1`) is still available. 
 bash firmware/scripts/macos_usb_wifi_setup.sh
 ```
 
-The script lists `/dev/cu.usbmodem*` devices, reads the current SSID when macOS allows it, loads the saved password from the keychain without printing it, and sends a quoted `wifi set` command. After the reboot, open a network app such as AI Agent. The launcher does not start station mode by itself.
+The script lists `/dev/cu.usbmodem*` devices, asks you to type the SSID and password, and sends a quoted `wifi set` command. The password is not printed. After the reboot, open a network app such as AI Agent. The launcher does not start station mode by itself.
 
 Manual serial fallback:
 

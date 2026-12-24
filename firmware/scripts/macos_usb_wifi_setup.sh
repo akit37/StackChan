@@ -51,81 +51,6 @@ build_wifi_set_command() {
     printf 'wifi set "%s" "%s"' "$(escape_wifi_arg "$ssid")" "$(escape_wifi_arg "$password")"
 }
 
-ssid_is_readable() {
-    local ssid=$1
-    [ -n "$ssid" ] || return 1
-    case "$ssid" in
-        "<redacted>"|"<redacted SSID>"|"redacted")
-            return 1
-            ;;
-    esac
-    return 0
-}
-
-wifi_interface() {
-    local iface=""
-    iface=$(networksetup -listallhardwareports 2>/dev/null | awk '
-        $0 ~ /Hardware Port: (Wi-Fi|AirPort)/ { getline; if ($1 == "Device:") { print $2; exit } }
-    ')
-    if [ -n "$iface" ]; then
-        printf '%s' "$iface"
-        return 0
-    fi
-    printf '%s' "en0"
-}
-
-read_current_ssid() {
-    local iface ssid="" summary profiler
-
-    iface=$(wifi_interface)
-
-    ssid=$(networksetup -getairportnetwork "$iface" 2>/dev/null | sed -n 's/^Current Wi-Fi Network: //p')
-    if ssid_is_readable "$ssid"; then
-        printf '%s' "$ssid"
-        return 0
-    fi
-
-    summary=$(ipconfig getsummary "$iface" 2>/dev/null || true)
-    ssid=$(printf '%s\n' "$summary" | awk -F ' : ' '/ SSID : / { print $2; exit }')
-    if ssid_is_readable "$ssid"; then
-        printf '%s' "$ssid"
-        return 0
-    fi
-
-    profiler=$(system_profiler SPAirPortDataType 2>/dev/null || true)
-    ssid=$(printf '%s\n' "$profiler" | awk '
-        /Current Network Information:/ { in_current=1; next }
-        in_current && /^[[:space:]]+[^:]+:$/ {
-            name=$0
-            sub(/^[[:space:]]+/, "", name)
-            sub(/:$/, "", name)
-            print name
-            exit
-        }
-    ')
-    if ssid_is_readable "$ssid"; then
-        printf '%s' "$ssid"
-        return 0
-    fi
-
-    return 1
-}
-
-read_keychain_password() {
-    local ssid=$1
-    local password=""
-
-    password=$(security find-generic-password -D "AirPort network password" -a "$ssid" -w 2>/dev/null) && {
-        printf '%s' "$password"
-        return 0
-    }
-    password=$(security find-generic-password -s "AirPort" -a "$ssid" -w 2>/dev/null) && {
-        printf '%s' "$password"
-        return 0
-    }
-    return 1
-}
-
 prompt_password() {
     local password=""
     local confirm=""
@@ -148,22 +73,10 @@ prompt_password() {
 }
 
 prompt_ssid() {
-    local detected=$1
     local typed=""
 
-    if [ -n "$detected" ]; then
-        echo "Current Wi-Fi SSID: ${detected}" >&2
-        printf 'Press Enter to use this SSID, or type another: ' >&2
-        IFS= read -r typed
-        if [ -z "$typed" ]; then
-            typed=$detected
-        fi
-    else
-        echo "macOS did not allow this script to read the current Wi-Fi SSID." >&2
-        printf 'Type the 2.4 GHz SSID StackChan should join: ' >&2
-        IFS= read -r typed
-    fi
-
+    printf 'Type the 2.4 GHz SSID StackChan should join: ' >&2
+    IFS= read -r typed
     printf '%s' "$typed"
 }
 
@@ -356,7 +269,6 @@ send_to_port() {
 }
 
 main() {
-    local detected=""
     local port
     local failures=0
     local successes=0
@@ -376,18 +288,12 @@ main() {
 
     choose_ports
 
-    detected=$(read_current_ssid || true)
-    SSID=$(prompt_ssid "$detected")
+    SSID=$(prompt_ssid)
     if [ -z "$SSID" ]; then
         die "SSID is required."
     fi
 
-    if PASSWORD=$(read_keychain_password "$SSID"); then
-        echo "Using the saved keychain password for [${SSID}]."
-    else
-        echo "No keychain password was available for [${SSID}]."
-        PASSWORD=$(prompt_password) || die "Password entry cancelled."
-    fi
+    PASSWORD=$(prompt_password) || die "Password entry cancelled."
 
     WIFI_COMMAND=$(build_wifi_set_command "$SSID" "$PASSWORD")
     validate_credentials "$SSID" "$PASSWORD" "$WIFI_COMMAND"
