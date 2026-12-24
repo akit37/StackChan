@@ -54,13 +54,13 @@ void print_help()
     write_usb_line("  wifi set \"Cafe WiFi\" \"pass word\"");
     write_usb_line("Use \"\" as the password for an open network.");
     write_usb_line("Credentials are stored in the existing wifi NVS namespace.");
-    write_usb_line("The SoftAP portal remains available as a fallback.");
+    write_usb_line("SETUP -> Change Wi-Fi still uses StackChan World over Bluetooth.");
 }
 
 void apply_wifi_set(const UsbWifiCommand& command)
 {
-    // Same credential store the SoftAP portal uses. AddSsid updates only the
-    // wifi NVS namespace and leaves servo, timezone, and other keys intact.
+    // Same credential store the official Wi-Fi station uses. AddSsid updates only
+    // the wifi NVS namespace and leaves servo, timezone, and other keys intact.
     SsidManager::GetInstance().AddSsid(command.ssid, command.password);
     mclog::tagInfo(kTag, "saved Wi-Fi SSID {}", command.ssid);
     write_usb_line("Saved Wi-Fi SSID [" + command.ssid + "]. Rebooting into station mode...");

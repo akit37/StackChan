@@ -35,7 +35,7 @@ idf.py flash
 
 ### USB Wi-Fi setup from a Mac
 
-The SoftAP portal (`StackChan-XXXX` / `http://192.168.4.1`) is still available. To keep the Mac on the venue Wi-Fi, connect CoreS3 over USB-C and run the interactive helper:
+SETUP → Change Wi-Fi uses the official StackChan World Bluetooth flow. To keep the Mac on the venue Wi-Fi, connect CoreS3 over USB-C and run the interactive helper:
 
 ```bash
 bash firmware/scripts/macos_usb_wifi_setup.sh
@@ -67,4 +67,4 @@ Limits:
 - Unquoted SSIDs and passwords cannot contain spaces. Quote those values.
 - SSID is 1-32 bytes; password is at most 64 bytes. Use `""` for an open network.
 - WPA2-Enterprise and captive-portal login pages are not supported.
-- USB setup does not verify the password before reboot. If association fails, use SETUP → Change Wi-Fi or send `wifi set` again.
+- USB setup does not verify the password before reboot. If association fails, use SETUP → Change Wi-Fi with StackChan World, or send `wifi set` again.
