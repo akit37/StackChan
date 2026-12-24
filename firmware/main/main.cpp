@@ -24,7 +24,7 @@ extern "C" void app_main(void)
     // HAL init
     GetHAL().init();
 
-    // USB-C serial Wi-Fi setup. SoftAP portal remains available as fallback.
+    // USB-C serial Wi-Fi setup. SETUP -> Change Wi-Fi still uses StackChan World.
     start_usb_wifi_console();
 
     // Setup ui hal
