@@ -10,6 +10,7 @@
 #include <apps/apps.h>
 #include <hal/hal.h>
 #include <hal/hal_toggles.h>
+#include <hal/utils/usb_wifi_console/usb_wifi_console.h>
 
 using namespace mooncake;
 using namespace smooth_ui_toolkit;
@@ -22,6 +23,9 @@ extern "C" void app_main(void)
 
     // HAL init
     GetHAL().init();
+
+    // USB-C serial Wi-Fi setup. SoftAP portal remains available as fallback.
+    start_usb_wifi_console();
 
     // Setup ui hal
     ui_hal::on_delay([](uint32_t ms) { GetHAL().delay(ms); });
