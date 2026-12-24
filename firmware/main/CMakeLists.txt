@@ -324,6 +324,7 @@ idf_component_register(SRCS ${SOURCES}
                         app_update
                         spi_flash
                         console
+                        esp_driver_usb_serial_jtag
                         efuse
                         bt
                         fatfs
